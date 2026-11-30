@@ -172,7 +172,12 @@ let _state = null            // el `state` vivo, para poder cerrar sesión desde
 function trackInput() {
   if (_inputBound) return
   _inputBound = true
-  const trackCtrl = (e) => { _ctrlDown = e.ctrlKey || e.metaKey }
+  // Sólo las teclas Ctrl/Meta escriben el estado. En Nodes 2.0, a mitad de
+  // arrastre, Vue re-despacha cada cambio de Shift como un keydown sintético SIN
+  // ctrlKey (`useShiftKeySync`): leerlo apagaba Ctrl con la tecla pulsada, el
+  // empuje arrancaba tarde —con el nodo ya encima del vecino— y conservaba ese
+  // solape. El pointermove de abajo lo refresca también con el estado real.
+  const trackCtrl = (e) => { if (e.key === "Control" || e.key === "Meta") _ctrlDown = e.ctrlKey || e.metaKey }
   addEventListener("keydown", trackCtrl, true)
   addEventListener("keyup",   trackCtrl, true)
   addEventListener("blur", () => { _shiftDown = false; _ctrlDown = false })
@@ -190,6 +195,7 @@ function trackInput() {
   // El puntero se rastrea siempre: es de donde sale la posición libre.
   addEventListener("pointermove", (e) => {
     _pointer = { x: e.clientX, y: e.clientY }
+    _ctrlDown = e.ctrlKey || e.metaKey   // antes de taparlo abajo
     // Ctrl+Shift es NUESTRO gesto de empujar, pero el frontend también lee Ctrl
     // en cada pointermove del arrastre (`getDraggedItems`): con Ctrl mueve sólo
     // lo seleccionado, sin los hijos, así que un grupo se despegaba de sus
@@ -443,7 +449,15 @@ function applyMagnet(canvas, state, move) {
     const gaps = { gapX: state.magnetGapX, gapY: state.magnetGapY }
     shifts = computePush(session.pushFrom, free, rects, gaps)
     if (shifts.some(p => p.dx || p.dy)) result = { dx: 0, dy: 0, width: null, guides: [] }
-    else shifts = computePush(session.pushFrom, { ...free, x: free.x + result.dx, y: free.y + result.dy }, rects, gaps)
+    else {
+      shifts = computePush(session.pushFrom, { ...free, x: free.x + result.dx, y: free.y + result.dy }, rects, gaps)
+      // Mientras no se empuja nada, el origen ACOMPAÑA al nodo: el empuje se mide
+      // desde donde estabas justo antes de tocar al vecino, no desde el clic.
+      // Con el origen fijo, subir a la izquierda y luego empujar a la derecha
+      // daba un recorrido sobre todo vertical y el vecino salía hacia arriba.
+      // Retroceder hasta soltarlo vuelve aquí: sigue siendo elástico.
+      if (!shifts.some(p => p.dx || p.dy)) session.pushFrom = { ...free }
+    }
   }
   session.result = result
 

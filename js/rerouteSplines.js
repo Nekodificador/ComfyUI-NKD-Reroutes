@@ -17,7 +17,7 @@ import { computeArrange } from "./layout/arrange.js"
 import { readabilityCommands, showReadability } from "./layout/readability.js"
 import { stackPair, connectorGeometry, weldPath, stackGroups, growPushes } from "./stack/stackConnector.js"
 import { socketPos, visualRectOf } from "./magnet/snapTargets.js"
-import { beginFrame, emitRoute, routeFor, STUB, STUB_PITCH } from "./route/pcb.js"
+import { beginFrame, emitRoute, routeFor, routesPending, STUB, STUB_PITCH } from "./route/pcb.js"
 import { DEFAULTS, PRESETS, PRESET_KEYS, SETTING_ID_MAP, NKD_ACCENT } from "./spline/config.js"
 
 // ─── NKD Reroutes — Rewritten v2.0 ──────────────────────────────────────────
@@ -913,12 +913,37 @@ function patchPathRenderer() {
 // No se mide con getBoundingClientRect: depende del transform de la capa de
 // Vue, que al hacer zoom va un frame por detrás del canvas, y las marcas
 // temblaban.
+// Caché de UN frame (se vacía al empezar drawConnections). Sin ella, cada
+// cable hacía querySelector + offsetWidth + getComputedStyle, tres veces por
+// frame (empuje, contorno, dibujado): medido en 360 nodos / 576 cables en
+// Nodes 2.0, 342 ms por frame contra 19 sin pilas. El tamaño de maquetación no
+// cambia dentro de un frame; la posición sí (el empuje), por eso se cachea el
+// tamaño y la posición se lee viva del modelo.
+const frame = { els: null, sizes: new Map(), radius: null, stacks: new Map() }
+function resetFrameCache() {
+  frame.els = null; frame.sizes.clear(); frame.radius = null; frame.stacks.clear()
+}
+function vueSize(node) {
+  let s = frame.sizes.get(node.id)
+  if (s !== undefined) return s
+  if (!frame.els) {
+    frame.els = new Map()
+    // El primero gana, como con querySelector.
+    for (const el of document.querySelectorAll(".lg-node[data-node-id]")) {
+      if (!frame.els.has(el.dataset.nodeId)) frame.els.set(el.dataset.nodeId, el)
+    }
+  }
+  const el = frame.els.get(String(node.id))
+  s = el?.offsetHeight ? [el.offsetWidth, el.offsetHeight] : null
+  frame.sizes.set(node.id, s)
+  return s
+}
 function visualRect(node) {
   const br = node?.boundingRect
   if (!br) return null
   if (LiteGraph.vueNodesMode) {
-    const el = document.querySelector(`.lg-node[data-node-id="${node.id}"]`)
-    if (el?.offsetHeight) return [br[0], br[1], el.offsetWidth, el.offsetHeight]
+    const s = vueSize(node)
+    if (s) return [br[0], br[1], s[0], s[1]]
   }
   return br
 }
@@ -927,6 +952,9 @@ function visualRect(node) {
 // la variable --node-radius) o el del canvas clásico.
 // La variable viene en rem (".75rem" en 1.59, medido), no en px.
 function nodeRadius() {
+  return frame.radius ??= nodeRadiusRaw()
+}
+function nodeRadiusRaw() {
   if (LiteGraph.vueNodesMode) {
     const root = getComputedStyle(document.documentElement)
     const raw = root.getPropertyValue("--node-radius").trim()
@@ -940,6 +968,11 @@ function nodeRadius() {
 // Conector para este cable, o null si no forma pila.
 function stackFor(link) {
   if (!state.stackConnectors || !link) return null
+  let st = frame.stacks.get(link.id)
+  if (st === undefined) frame.stacks.set(link.id, st = stackForRaw(link))
+  return st
+}
+function stackForRaw(link) {
   const graph = app.canvas?.graph
   const src = graph?.getNodeById?.(link.origin_id), dst = graph?.getNodeById?.(link.target_id)
   // Los plegados cuentan: su pastilla es un borde como otro cualquiera (su
@@ -1061,6 +1094,8 @@ function pushGrownStacks(graph) {
       // ritmo al estirar seguido, medido).
       n.updateArea?.()
     }
+    // Lo movido invalida las pilas ya calculadas en este frame.
+    frame.stacks.clear()
   }
   const rects = new Map(), pairs = []
   for (const link of graph.links.values?.() ?? Object.values(graph.links)) {
@@ -1118,6 +1153,22 @@ function drawStackOutlines(ctx, graph) {
   ctx.restore()
 }
 
+// ¿Hay un arrastre en curso? `canvas.pointer.isDown` NO basta: en Nodes 2.0 el
+// arrastre de un nodo lo lleva Vue y ese flag se queda en false (medido con el
+// ratón real). El PCB creía entonces que no se arrastraba nada y, como cada
+// frame del arrastre sube la versión, re-ruteaba TODOS los cables visibles en
+// cada frame — la causa de fondo de que con PCB y Nodes 2.0 el canvas se
+// arrastrara. Cualquier botón pulsado cuenta (nodo, grupo, tirador, paneo).
+let _botones = false
+if (typeof window !== "undefined") {
+  addEventListener("pointerdown", () => { _botones = true }, true)
+  for (const ev of ["pointerup", "pointercancel"]) addEventListener(ev, () => { _botones = false }, true)
+  // Sólo el blur de la VENTANA: en captura llegan también los de cada campo, y
+  // pulsar en el canvas desenfoca un textarea justo después del pointerdown.
+  addEventListener("blur", (e) => { if (e.target === window) _botones = false }, true)
+}
+const arrastrando = (canvas) => Boolean(canvas?.pointer?.isDown || _botones)
+
 function applyPathRendererPatches(proto) {
   const origDraw = proto.drawLink
   proto.drawLink = function (ctx, linkData, context) {
@@ -1135,7 +1186,7 @@ function applyPathRendererPatches(proto) {
       // 'none' es la marca de reroute: el frontend pone CENTER en los dos lados
       // de un tramo que toca un punto, y nada más recibe esa dirección.
       linkData.__nkdRoute = routeFor(linkData.id, [s.x, s.y], [e.x, e.y], {
-        pointerDown:    Boolean(app.canvas?.pointer?.isDown),
+        pointerDown:    arrastrando(app.canvas),
         startIsReroute: linkData.startDirection === "none",
         endIsReroute:   linkData.endDirection   === "none",
         graph,
@@ -1181,7 +1232,7 @@ function applyPathRendererPatches(proto) {
 // Bézier de siempre.
 function drawRoute(ctx, canvas, start, end, link, start_node, end_node) {
   const pts = routeFor(link?.id ?? "temp", start, end, {
-    pointerDown:    Boolean(canvas.pointer?.isDown),
+    pointerDown:    arrastrando(canvas),
     startIsReroute: Boolean(start_node?.type?.includes("Reroute")),
     endIsReroute:   Boolean(end_node?.type?.includes("Reroute")),
     graph:          canvas.graph,
@@ -1200,6 +1251,7 @@ function patchDrawConnections() {
   const orig = LGraphCanvas.prototype.drawConnections
 
   LGraphCanvas.prototype.drawConnections = function (ctx) {
+    resetFrameCache()
     // Snapshot de obstáculos: una vez por frame, antes de que se dibuje ningún
     // cable. Va aquí y no dentro del ruteo de cada cable porque leer todos los
     // rectángulos del grafo por cable sería cuadrático.
@@ -1229,6 +1281,8 @@ function patchDrawConnections() {
     try { pushGrownStacks(this.graph) } catch (err) { console.warn("[NKD Reroutes] empuje de pila", err) }
     try { drawStackOutlines(ctx, this.graph) } catch (err) { console.warn("[NKD Reroutes] contorno de pila", err) }
     const out = orig.apply(this, arguments)
+    // Cables que el tope dejó con su ruta anterior: otro frame para acabarlos.
+    if (state.pcbEnabled && routesPending()) requestAnimationFrame(() => this.setDirty(true, true))
     try { busDraw(ctx, this.graph) } catch (err) { console.warn("[NKD Reroutes] bus", err) }
     return out
   }

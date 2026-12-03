@@ -13,6 +13,7 @@ import { embedPngWorkflow } from "./pngWorkflow.js"
 import { DEFAULTS, sanitize, scaleFor as fitScale, footerText, padToMinShort } from "./exportOptions.js"
 import { openExportDialog } from "./exportDialog.js"
 import { selectionWorkflow } from "./selectionWorkflow.js"
+import { routesPending } from "../route/pcb.js"
 
 const QUALITY = 0.9    // WebP con pérdida: ~3x menos que PNG y el texto sigue nítido
 const LAST_USED = "nkd.workflowImage.options"
@@ -147,6 +148,11 @@ function drawFull(bounds, s, classic, passes, opts) {
   el.height = Math.round(h * s)
   ctx.setTransform(s, 0, 0, s, 0, 0)
   for (let i = 0; i < passes; i++) c.draw(true, true)
+  // El PCB reparte el re-ruteo en varios frames (tope por frame) y sirve
+  // mientras tanto la ruta anterior: una captura no puede quedarse con ellas.
+  // (Con el PCB apagado no hay frames de PCB y el aviso se quedaría puesto.)
+  const pcb = app.extensionManager?.setting?.get?.("NKD Reroutes.PcbEnabled")
+  for (let i = 0; i < 40 && pcb && routesPending(); i++) c.draw(true, true)
   for (const it of selected) it.selected = true
   // Se devuelve antes de ceder ningún tick: en esas microtareas corre Vue.
   LiteGraph.vueNodesMode = saved.vue

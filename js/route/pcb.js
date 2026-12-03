@@ -94,6 +94,7 @@ let lanes = { xs: [], ys: [] }
 let version = 0         // sube cada vez que cambia la disposición de los nodos
 let lastHash = ""
 let searchesThisFrame = 0
+let pending = false   // quedan cables con ruta de una versión anterior (ver routeFor)
 // Contador de frames. Cada ruta apunta en qué frame se usó por última vez, y
 // eso es lo que distingue una ruta VIVA de un fantasma.
 //
@@ -148,6 +149,7 @@ export function beginFrame(graph, cfg = {}) {
   const separar  = cfg.spread ?? spreadOn
   const minAlto  = cfg.ignoreShorterThan ?? ignoreShorter
   searchesThisFrame = 0
+  pending = false
   // Cambiar cualquiera de los dos mandos cambia TODAS las rutas, así que
   // invalida igual que si se hubieran movido los nodos. El reparto además se
   // olvida de lo que había movido: si no, al apagarlo los cables se quedarían
@@ -159,6 +161,10 @@ export function beginFrame(graph, cfg = {}) {
     version++
   }
   if (!graph?._nodes) return
+  // Conectar o soltar un cable cambia los carriles de su lado. Soltar baja el
+  // número de cables y conectar sube el último id, así que con los dos basta.
+  const topo = `${graph.links?.size}|${graph.last_link_id ?? graph.state?.lastLinkId}`
+  if (topo !== laneTopo) { laneTopo = topo; laneMemo = new WeakMap() }
   let hash = ""
   const rects = []
   for (const node of graph._nodes) {
@@ -182,6 +188,9 @@ export function beginFrame(graph, cfg = {}) {
     obstacles = rects
     lanes = gapLanes(rects)
     version++
+    // Un cable sin altura apuntada (fuera de pantalla, o tras reroutes) saca
+    // la de getConnectionPos, que cambia al mover su nodo sin pasar por `pins`.
+    laneMemo = new WeakMap()
     if (cache.size > CACHE_MAX) { cache.clear(); pins.clear() }
   }
   if (spreadOn) separarPasillos()
@@ -274,9 +283,27 @@ function esPastilla(node) {
 // Devuelve la longitud del rabito de ESTE socket. Como el carril depende de los
 // cables VECINOS, entra en la clave de la caché: conectar o soltar un cable de
 // al lado cambia este sin que se haya movido nada.
+//
+// Memorizado por lado de nodo: en Nodes 2.0 `inputs`/`outputs` son proxies
+// reactivos de Vue y recorrerlos por cable y por frame costaba ~11 ms con 300
+// cables (medido) — era casi todo el coste del PCB en régimen estable. El
+// reparto depende sólo de qué cables hay en el lado (topología, ver beginFrame)
+// y de las alturas de sus extremos (pins, ver routeFor): cualquiera de las dos
+// cosas que cambie lo invalida.
+let laneMemo = new WeakMap()   // nodo -> [mapa slot->rabito de entradas, de salidas]
+let laneTopo = ""
+function olvidarCarriles(node) { if (node) laneMemo.delete(node) }
 export function laneStub(graph, node, isInput, slot) {
-  const slots = node ? (isInput ? node.inputs : node.outputs) : null
-  if (!slots || !node.getConnectionPos) return STUB
+  if (!node) return STUB
+  let m = laneMemo.get(node)
+  if (!m) laneMemo.set(node, m = [null, null])
+  const k = isInput ? 0 : 1
+  return (m[k] ??= ladoCarriles(graph, node, isInput)).get(slot) ?? STUB
+}
+function ladoCarriles(graph, node, isInput) {
+  const out = new Map()
+  const slots = isInput ? node.inputs : node.outputs
+  if (!slots || !node.getConnectionPos) return out
 
   const list = []
   for (let j = 0; j < slots.length; j++) {
@@ -304,13 +331,8 @@ export function laneStub(graph, node, isInput, slot) {
 
   const suben = list.filter(s => s.up).sort((a, b) => a.y - b.y)
   const bajan = list.filter(s => !s.up).sort((a, b) => b.y - a.y)
-  let carril = suben.findIndex(s => s.j === slot)
-  if (carril < 0) {
-    const d = bajan.findIndex(s => s.j === slot)
-    if (d < 0) return STUB
-    carril = suben.length + d
-  }
-  return STUB + carril * STUB_PITCH
+  ;[...suben, ...bajan].forEach((s, carril) => out.set(s.j, STUB + carril * STUB_PITCH))
+  return out
 }
 
 // Encoge un rabito que se metería en el CUERPO de otro nodo.
@@ -424,6 +446,12 @@ export function routeFor(id, a, b, opts = {}) {
   // último en dibujarse dejaría apuntada la posición de un reroute como si
   // fuera la del socket.
   if (link && !startIsReroute && !endIsReroute) {
+    const viejo = pins.get(link.id)
+    if (!viejo || viejo.a[1] !== a[1] || viejo.b[1] !== b[1]) {
+      // Las alturas de este cable deciden el carril de sus dos extremos.
+      olvidarCarriles(graph?.getNodeById?.(link.origin_id))
+      olvidarCarriles(graph?.getNodeById?.(link.target_id))
+    }
     pins.set(link.id, { a: [a[0], a[1]], b: [b[0], b[1]] })
   }
 
@@ -499,6 +527,15 @@ export function routeFor(id, a, b, opts = {}) {
     if (++searchesThisFrame > SEARCH_BUDGET) {
       return fallback(a, b, startDir, endDir, stubStart, stubEnd)
     }
+  } else if (hit && ++searchesThisFrame > SEARCH_BUDGET) {
+    // Fuera de un arrastre (al soltar, o un nodo que crece al ejecutar) se
+    // invalida TODO y rutearlo de golpe era un frame congelado de 200 ms con 90
+    // cables (medido). Se reparte: el tope de búsquedas vale también aquí, y
+    // los que no caben se quedan un frame más con su ruta anterior. `pending`
+    // pide al adaptador otro frame hasta que no quede ninguno.
+    hit.tick = tick
+    pending = true
+    return hit.pts
   }
 
   let pts = null
@@ -705,6 +742,9 @@ export function emitRoute(path, pts, radius = 0) {
   const last = pts[pts.length - 1]
   path.lineTo(last[0], last[1])
 }
+
+// Si este frame dejó cables sin rutear por el tope: el adaptador pide otro.
+export const routesPending = () => pending
 
 export function routeStats() {
   return { cached: cache.size, obstacles: obstacles.length, version }

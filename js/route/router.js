@@ -7,7 +7,8 @@
 // fallos. Los comentarios originales se dejan como están; documentan casos
 // medidos que no se ven en el código.
 //
-// Cambios sobre el original (tres, y sólo de entrada; la geometría no se toca):
+// Cambios sobre el original (cuatro; la geometría no se toca y las rutas salen
+// idénticas — el 4 es sólo velocidad, ver Heap al final):
 //  1. BEND_COST y BLOCKED_MULT eran constantes y ahora se pueden pasar por
 //     parámetro, con el mismo valor por defecto. Son las dos mitades de una sola
 //     decisión —cuánto rodeo merece la pena antes de atravesar un nodo— y el
@@ -22,6 +23,9 @@
 //     ponga como se ponga blockedMult — cruzarlos cuesta al menos BLOCKED_MULT. El
 //     adaptador pasa los nodos de los dos extremos del cable: con esquivar = 1 un
 //     cable que vuelve hacia atrás atravesaba su PROPIO nodo de salida (medido).
+//  4. Velocidad de astar(): lista abierta en montículo, estados obsoletos sin
+//     re-expandir y el recargo de cada arista calculado una sola vez. Mismo
+//     resultado que el original (comprobado con miles de escenas aleatorias).
 //
 // MIT License — Copyright (c) 2026 Vedran Aberle Tokić
 //
@@ -153,8 +157,9 @@ function astar(X, Y, si, ei, rects, hard, sv, ev, enforceStart, enforceEnd, bend
   const W = X.length, H = Y.length
   const id = (i, j) => j * W + i
   // State carries entry axis (0 h, 1 v, -1 start) for the bend penalty.
-  const g = new Map(), from = new Map()
-  const open = [[0, si[0], si[1], -1]]
+  const g = new Map(), from = new Map(), edgeMult = new Map()
+  const open = new Heap()
+  open.push([0, si[0], si[1], -1, 0])
   const hCost = (i, j) => Math.abs(X[i] - X[ei[0]]) + Math.abs(Y[j] - Y[ei[1]])
   g.set(id(si[0], si[1]) * 4 + 0, 0) // axis -1 -> offset (axis+1) = 0, matching the pop
 
@@ -164,11 +169,12 @@ function astar(X, Y, si, ei, rects, hard, sv, ev, enforceStart, enforceEnd, bend
   let expansions = 0
   while (open.length) {
     if (++expansions > 20000) return null
-    let bi = 0
-    for (let k = 1; k < open.length; k++) if (open[k][0] < open[bi][0]) bi = k
-    const [, i, j, axis] = open.splice(bi, 1)[0]
+    const [, i, j, axis, gAt] = open.pop()
     const skey = id(i, j) * 4 + (axis + 1)
     const base = g.get(skey)
+    // Obsoleta: este estado ya se expandió con un coste mejor y volver a
+    // expandirlo no puede mejorar a nadie. Cuenta para el tope igual que antes.
+    if (gAt > base) continue
     if (i === ei[0] && j === ei[1]) {
       const pts = [[i, j]]
       let cur = skey
@@ -196,15 +202,22 @@ function astar(X, Y, si, ei, rects, hard, sv, ev, enforceStart, enforceEnd, bend
         if (enforceEnd && ni === ei[0] && nj === ei[1] && dx === ev[0] && dy === ev[1]) continue
       }
       const len = nax === 0 ? Math.abs(X[ni] - X[i]) : Math.abs(Y[nj] - Y[j])
-      const free = nax === 0 ? clearH(Y[j], X[i], X[ni], rects) : clearV(X[i], Y[j], Y[nj], rects)
-      let mult = 1
-      if (!free) {
-        const overNode = nax === 0 ? !clearH(Y[j], X[i], X[ni], hard) : !clearV(X[i], Y[j], Y[nj], hard)
-        mult = overNode ? blockedMult : SOFT_MULT
-        if (overNode && solidHard.length) {
-          const overSolid = nax === 0 ? !clearH(Y[j], X[i], X[ni], solidHard) : !clearV(X[i], Y[j], Y[nj], solidHard)
-          if (overSolid) mult = Math.max(blockedMult, BLOCKED_MULT)
+      // La arista es la misma se recorra en un sentido u otro y llegue por el
+      // eje que llegue: se calcula una vez (cada celda se expande hasta 4 veces).
+      const ekey = nax === 0 ? id(Math.min(i, ni), j) * 2 : id(i, Math.min(j, nj)) * 2 + 1
+      let mult = edgeMult.get(ekey)
+      if (mult === undefined) {
+        const free = nax === 0 ? clearH(Y[j], X[i], X[ni], rects) : clearV(X[i], Y[j], Y[nj], rects)
+        mult = 1
+        if (!free) {
+          const overNode = nax === 0 ? !clearH(Y[j], X[i], X[ni], hard) : !clearV(X[i], Y[j], Y[nj], hard)
+          mult = overNode ? blockedMult : SOFT_MULT
+          if (overNode && solidHard.length) {
+            const overSolid = nax === 0 ? !clearH(Y[j], X[i], X[ni], solidHard) : !clearV(X[i], Y[j], Y[nj], solidHard)
+            if (overSolid) mult = Math.max(blockedMult, BLOCKED_MULT)
+          }
         }
+        edgeMult.set(ekey, mult)
       }
       // Vertical travel carries an epsilon surcharge so equal-cost bend placements
       // resolve identically for every link (horizontal-first). Without it, sibling
@@ -220,11 +233,51 @@ function astar(X, Y, si, ei, rects, hard, sv, ev, enforceStart, enforceEnd, bend
       if (ng < (g.get(nkey) ?? Infinity)) {
         g.set(nkey, ng)
         from.set(nkey, skey)
-        open.push([ng + hCost(ni, nj), ni, nj, nax])
+        open.push([ng + hCost(ni, nj), ni, nj, nax, ng])
       }
     }
   }
   return null
+}
+
+// Lista abierta como montículo binario (cambio 4 sobre el original). El
+// original sacaba el mínimo recorriendo la lista entera y con `splice`: O(n²),
+// ~5 ms por búsqueda con 75 nodos (medido) — al soltar un arrastre se rutean
+// todos los cables a la vez y eran 200 ms de canvas congelado. El empate se
+// resuelve por orden de llegada, que es lo que hacía el recorrido lineal (se
+// quedaba con el primero de los mínimos), así que las rutas salen idénticas.
+class Heap {
+  constructor() { this.a = []; this.seq = 0 }
+  get length() { return this.a.length }
+  less(x, y) { return x[0] < y[0] || (x[0] === y[0] && x.s < y.s) }
+  push(e) {
+    e.s = this.seq++
+    const a = this.a
+    let k = a.push(e) - 1
+    while (k > 0) {
+      const p = (k - 1) >> 1
+      if (!this.less(a[k], a[p])) break
+      ;[a[k], a[p]] = [a[p], a[k]]
+      k = p
+    }
+  }
+  pop() {
+    const a = this.a, top = a[0], last = a.pop()
+    if (a.length) {
+      a[0] = last
+      let k = 0
+      for (;;) {
+        const l = 2 * k + 1, r = l + 1
+        let m = k
+        if (l < a.length && this.less(a[l], a[m])) m = l
+        if (r < a.length && this.less(a[r], a[m])) m = r
+        if (m === k) break
+        ;[a[k], a[m]] = [a[m], a[k]]
+        k = m
+      }
+    }
+    return top
+  }
 }
 
 // Reuse a sibling's routed shape for a link between the same two nodes, translated to

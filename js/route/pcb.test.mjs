@@ -1,6 +1,6 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
-import { beginFrame, emitRoute, fitRadius, laneStub, routeFor, routeStats } from "./pcb.js"
+import { beginFrame, emitRoute, fitRadius, laneStub, routeFor, routesPending, routeStats } from "./pcb.js"
 
 // El motor de ruteo trae sus propios casos de origen; lo que se prueba aquí es
 // el adaptador — obstáculos, caché e invalidación—, que es lo nuestro.
@@ -577,4 +577,33 @@ test("arrastrar una pastilla no manda su cable al infinito", () => {
   const min = Math.min(...columnas), max = Math.max(...columnas)
   assert.ok(max - min <= 8,
     `el cable se ha ido apartando ${max - min} px durante el arrastre: ${columnas.join(", ")}`)
+})
+
+test("el reparto de carriles memorizado se rehace al moverse un extremo", () => {
+  // Slot 0 sube y slot 1 baja: el 0 va pegado al nodo.
+  const g = grafoConSalidas([-200, 400])
+  for (const [id, l] of g.links) l.id = 9000 + id   // pins es global: ids que no use otro test
+  const s = (j) => laneStub(g, g.getNodeById(1), false, j)
+  assert.ok(s(0) < s(1))
+  // El destino del slot 0 baja por debajo de todo y el del 1 sube: los
+  // extremos que ve el renderizador cambian y el orden tiene que invertirse.
+  routeFor(10, [100, 0], [500, 900], { graph: g, link: g.links.get(10) })
+  routeFor(11, [100, 10], [500, -300], { graph: g, link: g.links.get(11) })
+  assert.ok(s(1) < s(0), `carriles sin rehacer: ${s(0)} / ${s(1)}`)
+})
+
+test("fuera de un arrastre, el re-ruteo de todo se reparte en varios frames", () => {
+  // 60 cables ya ruteados; luego se mueve un nodo (sube la versión) y se
+  // redibujan sin el ratón pulsado: no caben todos en un frame, pero acaban.
+  const cables = Array.from({ length: 60 }, (_, k) => [7000 + k, [0, k * 30], [800, k * 30 + 200]])
+  const dibuja = () => { beginFrame(grafo(nodo(300, -60, 200, 2000), nodo(x, 0))); for (const [id, a, b] of cables) routeFor(id, a, b) }
+  let x = 5000
+  dibuja()
+  assert.equal(routesPending(), false, "la primera vez no hay ruta anterior que servir: se rutea todo")
+  x = 6000
+  dibuja()
+  assert.equal(routesPending(), true, "con 60 cables invalidados de golpe tiene que repartir")
+  let frames = 1
+  while (routesPending() && frames < 10) { dibuja(); frames++ }
+  assert.equal(routesPending(), false, `no acabó en ${frames} frames`)
 })

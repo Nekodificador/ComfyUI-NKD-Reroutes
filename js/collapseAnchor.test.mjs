@@ -85,3 +85,35 @@ test("si el nodo no se pliega, no se mueve", () => {
   n.collapse()
   assert.equal(n.pos[1], 300)
 })
+
+// Nodes 2.0: la altura la da el layout de Vue, y la de una entrada-widget llega
+// vieja al desplegar. El doble devuelve basura ahí: si alguien la lee, el nodo deriva.
+test("Nodes 2.0: ancla en la primera entrada que no es widget y mueve con setPos", () => {
+  globalThis.LiteGraph = { vueNodesMode: true }
+  try {
+    let basura = 0
+    const n = {
+      pos: [500, 300],
+      flags: { collapsed: false },
+      inputs: [{ widget: {} }, {}],
+      outputs: [{}],
+      movidoConSetPos: 0,
+      setPos(x, y) { this.pos = [x, y]; this.movidoConSetPos++ },
+      getInputPos(i) {
+        if (i === 0) return [0, (basura += 37)]
+        return [this.pos[0], this.flags.collapsed ? this.pos[1] - 16 : this.pos[1] + 12]
+      },
+      getOutputPos() { return [0, 9999] },
+      getConnectionPos() { throw new Error("en Nodes 2.0 no se usa la fórmula clásica") },
+      collapse() { this.flags.collapsed = !this.flags.collapsed },
+    }
+    n.collapse = wrapCollapse(n.collapse, encendido)
+    const antes = n.getInputPos(1)[1]
+    n.collapse()
+    assert.equal(n.getInputPos(1)[1], antes, "el socket se queda donde estaba")
+    assert.equal(n.movidoConSetPos, 1, "una sola escritura, y por setPos")
+    for (let i = 0; i < 20; i++) { n.collapse(); n.collapse() }
+    n.collapse()
+    assert.deepEqual(n.pos, [500, 300], "ida y vuelta sin deriva")
+  } finally { delete globalThis.LiteGraph }
+})

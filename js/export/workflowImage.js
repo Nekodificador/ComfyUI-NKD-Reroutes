@@ -124,6 +124,9 @@ function drawFull(bounds, s, classic, passes, opts) {
   // iguala a la escala de la captura, cualquier escala distinta de la del
   // monitor (miniatura, tope de tamaño) sale recortada (medido).
   if ("_dpr" in c) c._dpr = s
+  // Y si no coincide con el del navegador, el draw devuelve el canvas al tamaño
+  // que ocupa en pantalla (frontend 1.62). Sin tamaño que medir, lo deja estar.
+  el.getBoundingClientRect = () => new DOMRect()
   const hook = backgroundHook(opts)
   if (hook) c.onRenderBackground = hook
   // Sólo la selección: se tapan en la instancia los métodos que pintan nodos,
@@ -154,6 +157,7 @@ function drawFull(bounds, s, classic, passes, opts) {
   const pcb = app.extensionManager?.setting?.get?.("NKD Reroutes.PcbEnabled")
   for (let i = 0; i < 40 && pcb && routesPending(); i++) c.draw(true, true)
   for (const it of selected) it.selected = true
+  delete el.getBoundingClientRect
   // Se devuelve antes de ceder ningún tick: en esas microtareas corre Vue.
   LiteGraph.vueNodesMode = saved.vue
   return () => {

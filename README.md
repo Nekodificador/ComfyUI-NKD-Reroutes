@@ -223,7 +223,8 @@ right-clicking the canvas. **Export…** opens a dialog with a live preview:
 
 The dialog remembers what you used last; **Export with last settings** skips it. Works with the
 classic canvas and with Nodes 2.0, and each one is exported with its own look. A Nodes 2.0 export
-takes a few seconds, because the nodes are rendered from the page itself.
+takes a few seconds, because the nodes are rendered from the page itself. If the browser can't read
+one of the pictures shown in your nodes, the export leaves that one out and tells you.
 
 The workflow survives wherever the original file is served, such as a file committed to a GitHub
 repo or attached to a release. Sites that re-compress images strip it. Small images are drawn at

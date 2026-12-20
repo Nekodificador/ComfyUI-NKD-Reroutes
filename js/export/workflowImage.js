@@ -14,6 +14,7 @@ import { DEFAULTS, sanitize, scaleFor as fitScale, footerText, padToMinShort } f
 import { openExportDialog } from "./exportDialog.js"
 import { selectionWorkflow } from "./selectionWorkflow.js"
 import { routesPending } from "../route/pcb.js"
+import { guardDraw, isReadable, readableCopies, unreadableIn } from "./unreadable.js"
 
 const QUALITY = 0.9    // WebP con pérdida: ~3x menos que PNG y el texto sigue nítido
 const LAST_USED = "nkd.workflowImage.options"
@@ -119,7 +120,12 @@ function drawFull(bounds, s, classic, passes, opts) {
     scale: ds.scale, offset: [...ds.offset], viewport: ds.viewportSize,
     width: el.width, height: el.height, transform: ctx.getTransform(),
     vue: LiteGraph.vueNodesMode, info: c.show_info, bgHook: c.onRenderBackground, dpr: c._dpr,
+    bgImage: c.background_image,
   }
+  // Nada ilegible puede tocar la captura: ni en los nodos ni como fondo del canvas
+  // (éste va en un patrón, no en un drawImage).
+  const unguard = [ctx, c.bgctx].filter(Boolean).map((x) => guardDraw(x, opts.copies, opts.skipped))
+  if (c._bg_img && !isReadable(c._bg_img)) { opts.skipped.add(c._bg_img.src); c.background_image = null }
   // El canvas se pone su propia transformación con `dpr` en cada draw: si no se
   // iguala a la escala de la captura, cualquier escala distinta de la del
   // monitor (miniatura, tope de tamaño) sale recortada (medido).
@@ -161,6 +167,8 @@ function drawFull(bounds, s, classic, passes, opts) {
   // Se devuelve antes de ceder ningún tick: en esas microtareas corre Vue.
   LiteGraph.vueNodesMode = saved.vue
   return () => {
+    for (const off of unguard) off()
+    c.background_image = saved.bgImage
     c.show_info = saved.info
     if (opts.only) { delete c.computeVisibleNodes; delete c.drawGroups; delete c.drawConnections }
     c.onRenderBackground = saved.bgHook
@@ -245,12 +253,15 @@ async function renderVue(bounds, opts) {
   c.setDirty(true, true)
   try {
     await nextFrame(); await nextFrame()
+    const drop = await unreadableIn([...layer.querySelectorAll("img, video, canvas")]
+      .filter((el) => !opts.only || onlyIds.has(el.closest(".lg-node")?.dataset.nodeId)), opts.skipped)
     const nodes = await h2i.toCanvas(layer, {
       width: w, height: h, pixelRatio: s,
       fontEmbedCSS: await h2i.getFontEmbedCSS(layer),
       includeStyleProperties: STYLE_PROPS,
-      // Sólo la selección: el resto de nodos de Vue no se clona.
-      filter: opts.only ? (el) => !el.classList?.contains("lg-node") || onlyIds.has(el.dataset?.nodeId) : undefined,
+      // Sólo la selección: el resto de nodos de Vue no se clona. Ni lo ilegible.
+      filter: (el) => !drop.has(el) &&
+        (!opts.only || !el.classList?.contains("lg-node") || onlyIds.has(el.dataset?.nodeId)),
       style: {
         transform: `translate(${-bounds[0]}px, ${-bounds[1]}px)`, transformOrigin: "0 0",
         width: w + "px", height: h + "px", inset: "auto", left: "0", top: "0",
@@ -290,8 +301,10 @@ async function renderClassic(bounds, opts) {
     // Pasada previa: en Nodes 2.0 las imágenes de los nodos sólo se cargan
     // cuando el canvas clásico las pide. Se piden, se espera a que lleguen
     // con la vista ya devuelta, y luego se captura.
-    drawFull(bounds, s, true, 1, opts)()
+    drawFull(bounds, s, true, 1, { ...opts, skipped: new Set() })()
     await imagesReady(c.graph, waitFor)
+    const copies = await readableCopies([...(opts.only ?? c.graph._nodes)].flatMap((n) => n.imgs ?? []))
+    opts = { ...opts, copies }
     restore = drawFull(bounds, s, true, 2, opts)
     // Las previews de imagen no se pintan en draw(): se encolan y salen en
     // una microtarea. Sin ceder este tick, toBlob las pierde.
@@ -318,8 +331,9 @@ let _busy = Promise.resolve()
 
 /** Canvas con la captura, o null si el workflow está vacío. */
 // `opts.only` (Set de nodos) y `opts.scale` no son opciones guardables: viajan aparte.
+// En `opts.skipped` (Set) quedan las imágenes que no se han podido leer.
 export function renderWorkflow(opts) {
-  const run = _busy.then(() => renderOnce({ ...sanitize(opts), only: opts.only }, opts.scale))
+  const run = _busy.then(() => renderOnce({ ...sanitize(opts), only: opts.only, skipped: opts.skipped ?? new Set() }, opts.scale))
   _busy = run.catch(() => {})
   return run
 }
@@ -478,7 +492,8 @@ function workflowJson(only) {
 /** Exporta con estas opciones (por defecto, lo último usado) y las recuerda. */
 export async function exportWorkflowImage(options = loadOptions()) {
   const only = options.onlySelection ? new Set(selectedNodes()) : null
-  const opts = { ...sanitize(options), only: only?.size ? only : undefined }
+  const skipped = new Set()
+  const opts = { ...sanitize(options), only: only?.size ? only : undefined, skipped }
   try {
     const canvas = await renderWorkflow(opts)
     if (!canvas) return toast("warn", "The workflow is empty.")
@@ -493,6 +508,7 @@ export async function exportWorkflowImage(options = loadOptions()) {
     }
     download(out, fileName(opts.format))
     saveOptions(opts)
+    if (skipped.size) toast("warn", `${skipped.size} image${skipped.size > 1 ? "s" : ""} could not be read and ${skipped.size > 1 ? "were" : "was"} left out of the picture.`)
   } catch (e) {
     console.error("[NKD Reroutes] workflow image export failed", e)
     toast("error", String(e?.message ?? e))

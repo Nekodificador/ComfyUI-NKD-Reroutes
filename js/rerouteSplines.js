@@ -11,7 +11,7 @@ import { installSavePreview, wrapNodeMenu } from "./combos/savePreview.js"
 import { installCollapseAnchor } from "./collapseAnchor.js"
 import { installShrinkOnLegacy } from "./shrinkOnLegacy.js"
 import { WORKFLOW_IMAGE_COMMANDS, workflowImageMenuItems } from "./export/workflowImage.js"
-import "./export/docShots.js"   // window.NKDReroutes: capturas para la documentación de un pack
+import { installAll } from "./installAll.js"
 import { computeTension } from "./spline/tension.js"
 import { computeArrange } from "./layout/arrange.js"
 import { readabilityCommands, showReadability } from "./layout/readability.js"
@@ -37,6 +37,15 @@ import { DEFAULTS, PRESETS, PRESET_KEYS, SETTING_ID_MAP, NKD_ACCENT } from "./sp
 // DEFAULTS, PRESETS y SETTING_ID_MAP viven en ./spline/config.js: el
 // laboratorio (js/lab.html) importa exactamente lo mismo, así que no hay dos
 // copias que se separen.
+
+// Capturas para la documentación de un pack: la herramienta se carga al llamarla.
+const docShot = (name) => async (...args) => (await import("./export/docShots.mjs"))[name](...args)
+window.NKDReroutes = {
+  ...(window.NKDReroutes ?? {}),
+  packNodeTypes: docShot("packNodeTypes"),
+  renderNodeShots: docShot("renderNodeShots"),
+  renderTemplateThumbs: docShot("renderTemplateThumbs"),
+}
 
 // Live mutable state — always reflects current user config
 const state = { ...DEFAULTS }
@@ -72,21 +81,27 @@ app.registerExtension({
     wrapNodeMenu(nodeType)
   },
   setup() {
-    registerSettings()
-    patchLiteGraph()
-    registerSidebarPanel()
-    installMagnet(state)
-    installQuickConnect(state)
-    installBus(state)
-    installQuickTemplates()
-    installNodeRuntime(state)
-    installGroupCorners(state)
-    installComboNest(state)
-    installComboPreviews(state)
-    installSavePreview()
-    installShrinkOnLegacy()
-    installCollapseAnchor(state)
-    installLabBridge()
+    installAll({
+      "settings":              registerSettings,
+      "wires":                 patchDrawLink,
+      "wires (links)":         patchRenderLink,
+      "PCB routing":           patchPathRenderer,
+      "reroute dots":          patchReroutes,          // directo, si el frontend expone la clase
+      "wires (connections)":   patchDrawConnections,   // plan B perezoso para los que no la expongan
+      "sidebar panel":         registerSidebarPanel,
+      "magnet":                () => installMagnet(state),
+      "quick-connect":         () => installQuickConnect(state),
+      "reroute bus":           () => installBus(state),
+      "quick templates":       installQuickTemplates,
+      "node runtime":          () => installNodeRuntime(state),
+      "group corners":         () => installGroupCorners(state),
+      "dropdown folders":      () => installComboNest(state),
+      "model previews":        () => installComboPreviews(state),
+      "save as model preview": installSavePreview,
+      "shrink on classic":     installShrinkOnLegacy,
+      "collapse anchor":       () => installCollapseAnchor(state),
+      "lab bridge":            installLabBridge,
+    })
   },
 })
 
@@ -127,14 +142,6 @@ const TIPS = Object.fromEntries(SLIDER_DEFS.map(d => [d.key, d.tip]))
 function registerSettings() {
   const add = app.ui?.settings?.addSetting?.bind(app.ui.settings)
   if (!add) return
-
-  // --- Hidden: override native spline offset so tension is fully managed here ---
-  add({
-    id:           "LiteGraph.Reroute.SplineOffset",
-    name:         "Reroute spline offset (hidden, managed by NKD Reroutes)",
-    type:         "hidden",
-    defaultValue: 250,
-  })
 
   // --- Hidden: invertBackward persisted via sidebar toggle ---
   add({
@@ -667,14 +674,6 @@ function computeSegmentTension(a, b, startDir, endDir, extras, link) {
 }
 
 // ─── LiteGraph Patches ──────────────────────────────────────────────────────
-
-function patchLiteGraph() {
-  patchDrawLink()
-  patchRenderLink()
-  patchPathRenderer()
-  patchReroutes()          // directo, si el frontend expone la clase
-  patchDrawConnections()   // plan B perezoso para los que no la expongan
-}
 
 // El tamaño del punto se aplicaba SÓLO cuando el dibujado de conexiones pasaba
 // por nuestro envoltorio y además el grafo ya tenía algún reroute: dos

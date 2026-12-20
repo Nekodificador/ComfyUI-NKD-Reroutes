@@ -40,11 +40,19 @@ def target_path(custom_nodes_dirs, pack, kind, name):
 
 def _register_routes() -> None:
     from aiohttp import web
-    from server import PromptServer
+    from server import PromptServer, is_loopback
+    from comfy.cli_args import args
     import folder_paths
+
+    # Herramienta de quien escribe la documentación: sólo en un ComfyUI que no
+    # atiende a otras máquinas.
+    if not all(is_loopback(h.strip()) for h in args.listen.split(",")):
+        return
 
     @PromptServer.instance.routes.post("/nkd/reroutes/save_doc_image")
     async def _save_doc_image(request):
+        if request.headers.get("Sec-Fetch-Site") != "same-origin":
+            return web.json_response({"error": "only from the ComfyUI page"}, status=403)
         try:
             body = await request.json()
         except Exception:
@@ -70,7 +78,6 @@ def _register_routes() -> None:
 
 try:
     _register_routes()
-    logging.info("[NKD Reroutes] doc-shots route ready at /nkd/reroutes/save_doc_image")
 except Exception as _exc:   # sin servidor (tests), o ya registrada
     logging.debug("[NKD Reroutes] doc-shots route NOT registered (%s: %s)",
                   type(_exc).__name__, _exc)

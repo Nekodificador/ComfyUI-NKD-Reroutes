@@ -1,4 +1,6 @@
 // Capturas para la documentación de un pack NKD, por lotes y sin diálogo.
+// Es .mjs a propósito: ComfyUI carga en el arranque todos los .js de esta carpeta,
+// y esto sólo se carga al llamar a window.NKDReroutes (ver rerouteSplines.js).
 // Pensado para que lo lance un agente (la skill nkd-readme) desde el navegador:
 //
 //   await NKDReroutes.renderNodeShots({ pack: "ComfyUI-NKD-Basic-Tools" })
@@ -110,5 +112,3 @@ export async function renderTemplateThumbs({ pack, names = null, maxSide = THUMB
   }
   return results
 }
-
-window.NKDReroutes = { ...(window.NKDReroutes ?? {}), packNodeTypes, renderNodeShots, renderTemplateThumbs }

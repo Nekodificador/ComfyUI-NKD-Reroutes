@@ -110,7 +110,10 @@ function buildTreeDom(menu, entries) {
       const fol = document.createElement("div")
       fol.className = "litemenu-entry nkd-combo-folder"
       fol.style.paddingLeft = `${depth * 12 + 5}px`
-      fol.innerHTML = `<span class="nkd-combo-folder-arrow">▶</span> ${folder.name}`
+      const tip = document.createElement("span")
+      tip.className = "nkd-combo-folder-arrow"
+      tip.textContent = "▶"
+      fol.append(tip, ` ${folder.name}`)           // como texto: el nombre viene del disco
       container.appendChild(fol)
 
       const contents = document.createElement("div")

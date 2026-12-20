@@ -60,6 +60,10 @@ def _register_routes() -> None:
 
     routes = PromptServer.instance.routes
 
+    @routes.get("/nkd/reroutes/save_preview")
+    async def _can_save_preview(request):   # el menú sólo ofrece guardar si esto responde
+        return web.json_response({"ok": True})
+
     @routes.post("/nkd/reroutes/save_preview")
     async def _save_preview(request):
         if request.headers.get("Sec-Fetch-Site") == "cross-site":

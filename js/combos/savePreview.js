@@ -58,7 +58,12 @@ function currentImage(node) {
   return (i != null ? node.imgs[i] : node.imgs[0]) || null
 }
 
+// Sólo se ofrece si el servidor tiene la ruta: hay sitios donde no puede escribir
+// junto a los modelos, y allí la opción acabaría siempre en error.
+let _available = false
+
 function addOption(node, options) {
+  if (!_available) return
   const img = currentImage(node)
   if (!img) return
   const targets = modelTargets()
@@ -79,6 +84,7 @@ export function wrapNodeMenu(nodeType) {
   }
 }
 
-export function installSavePreview() {
-  ensureModelIndex()   // para que los destinos estén listos al abrir el menú
+export async function installSavePreview() {
+  try { _available = (await (await api.fetchApi(ENDPOINT)).json())?.ok === true } catch { /* sin ruta */ }
+  if (_available) ensureModelIndex()   // para que los destinos estén listos al abrir el menú
 }

@@ -43,4 +43,5 @@ assert m._preview_target("configs", "c.yaml", img("x.png")) is None, "config fol
 assert m._preview_target("loras", "a.safetensors", img("x.png", type="custom_nodes")) is None
 assert m._preview_target("loras", "a.safetensors", img("x.png", subfolder="../custom_nodes")) is None
 assert m._preview_target("loras", "a.safetensors", "x.png") is None
-print("ok")
+if __name__ == "__main__":
+    print("ok")
